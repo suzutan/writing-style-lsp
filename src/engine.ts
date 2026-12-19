@@ -36,6 +36,10 @@ export interface Rule {
   max_per_paragraph?: number;
   min_run?: number;
   connectives?: string[];
+  min_words?: number;
+  function_words?: string[];
+  min_function_words?: number;
+  min_japanese_ratio?: number;
   fix?: RuleFix;
 }
 
@@ -92,6 +96,17 @@ const HEADING_RE = /^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/gm;
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const SENTENCE_ENDINGS =
   /(でしょう|ましょう|ください|でした|ました|ません|ですね|ますね|です|ます|する|される|ている|ていた)$/;
+const HTML_COMMENT_RE = /<!--[\s\S]*?(?:-->|(?![\s\S]))/g;
+/** ASCIIだけで閉じる引用: ""、角括弧内（リンクテキスト・wikilink）、1行のHTMLコメント。 */
+const ASCII_QUOTED_RE = /"[^"]*"|\[[^\]]*\]|<!--.*?(?:-->|$)/g;
+const ENGLISH_WORD_RE = /^[A-Za-z]+(?:['\u2019-][A-Za-z]+)*$/;
+/** english_runのfunction_wordsの既定値。固有名詞や識別子の列挙と英語の文を区別するために使う。 */
+const ENGLISH_FUNCTION_WORDS = (
+  "a an the is are was were be been to of in on at by for with from and or but not this that these those " +
+  "it its as if when then than so do does did has have had will would can could should must may we you " +
+  "they there which what who how why all any some only also into about after before because while until " +
+  "each your our their"
+).split(" ");
 
 export class LineIndex {
   readonly starts: number[] = [0];
@@ -292,6 +307,8 @@ class Context {
   readonly prose: string;
   readonly tableLines = new Set<number>();
   readonly headingLines = new Set<number>();
+  private commentSpansCache?: Span[];
+  private japaneseRatioCache?: number;
 
   constructor(
     readonly text: string,
@@ -329,6 +346,46 @@ class Context {
     return this.headingLines.has(this.index.lineOf(offset));
   }
 
+  /**
+   * offsetが引用の内側にあるか。引用行（>）、行内で開いたままの「」『』“”""と角括弧、
+   * HTMLコメントを引用として扱う。
+   */
+  isQuoted(offset: number): boolean {
+    const prefix = this.prose.slice(this.index.starts[this.index.lineOf(offset)], offset);
+    if (/^[ \t]*>/.test(prefix)) return true;
+    const depth: Record<string, number> = { "「": 0, "『": 0, "“": 0, "[": 0 };
+    const closers: Record<string, string> = { "」": "「", "』": "『", "”": "“", "]": "[" };
+    let inAsciiQuote = false;
+    for (const ch of prefix) {
+      if (ch === '"') inAsciiQuote = !inAsciiQuote;
+      else if (ch in depth) depth[ch]++;
+      else if (ch in closers && depth[closers[ch]] > 0) depth[closers[ch]]--;
+    }
+    if (inAsciiQuote || Object.values(depth).some((d) => d > 0)) return true;
+    if (this.commentSpansCache === undefined) {
+      this.commentSpansCache = this.prose.includes("<!--")
+        ? [...finditer(HTML_COMMENT_RE, this.prose)].map((m): Span => [m.index, m.index + m[0].length])
+        : [];
+    }
+    return this.commentSpansCache.some(([s, e]) => s <= offset && offset < e);
+  }
+
+  /** proseの日本語文字数 / (日本語文字数 + ASCII英字数)。どちらも無い文書は1。 */
+  get japaneseRatio(): number {
+    if (this.japaneseRatioCache === undefined) {
+      let japanese = 0;
+      let latin = 0;
+      for (let i = 0; i < this.prose.length; i++) {
+        const c = this.prose.charCodeAt(i);
+        if ((c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a)) latin++;
+        else if ((c >= 0x3040 && c <= 0x30ff) || (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff))
+          japanese++;
+      }
+      this.japaneseRatioCache = japanese + latin === 0 ? 1 : japanese / (japanese + latin);
+    }
+    return this.japaneseRatioCache;
+  }
+
   /** (開始 offset, 段落テキスト) のリスト。prose ベース。 */
   paragraphs(): Array<{ start: number; text: string }> {
     const out: Array<{ start: number; text: string }> = [];
@@ -360,6 +417,7 @@ class Context {
 interface CompiledRule extends Rule {
   _re?: RegExp;
   _exc: RegExp[];
+  _functionWords?: Set<string>;
 }
 
 export class Engine {
@@ -384,6 +442,10 @@ export class Engine {
         compiled._exc = (rule.exceptions ?? []).map((e) => compileRegex(e, "g"));
       } else if (rule.type === "density" && rule.pattern !== undefined) {
         compiled._re = compileRegex(rule.pattern, "g");
+      } else if (rule.type === "english_run") {
+        compiled._functionWords = new Set(
+          (rule.function_words ?? ENGLISH_FUNCTION_WORDS).map((w) => w.toLowerCase()),
+        );
       }
       this.rules.push(compiled);
     }
@@ -502,6 +564,65 @@ export class Engine {
     return hits;
   }
 
+  /**
+   * 日本語の文書に混じった英語の文を検出する。
+   * 全角文字を挟まずに続く英単語を数え、min_words語以上かつfunction_wordsを
+   * min_function_words語以上含む範囲を報告する。識別子・数値・マスク済みのコードは数えない。
+   * function_wordsが空なら機能語の条件を外す。
+   * 文書全体の日本語比率がmin_japanese_ratio未満なら、英語の文書とみなして検査しない。
+   */
+  private checkEnglishRun(rule: CompiledRule, ctx: Context): Hit[] {
+    const hits: Hit[] = [];
+    const minWords = rule.min_words ?? 6;
+    const functionWords = rule._functionWords ?? new Set<string>();
+    const minFunctionWords = functionWords.size > 0 ? (rule.min_function_words ?? 2) : 0;
+    // 1文字の単語がmin_words語並ぶ長さに満たない範囲は読まない
+    const minLength = Math.max(1, minWords * 2 - 1);
+    const text = ctx.prose;
+
+    const inspect = (segStart: number, segEnd: number): void => {
+      const seg = text.slice(segStart, segEnd).replace(ASCII_QUOTED_RE, (q) => "\0".repeat(q.length));
+      let words = 0;
+      let functionWordCount = 0;
+      let start = -1;
+      let end = -1;
+      for (const token of finditer(/\S+/g, seg)) {
+        const core = token[0].replace(/^[("'*_~<{]+/, "").replace(/[)"'*_~>}.,;:!?]+$/, "");
+        // camelCaseは識別子として扱う
+        if (!ENGLISH_WORD_RE.test(core) || /[a-z][A-Z]/.test(core)) continue;
+        words++;
+        if (functionWords.has(core.toLowerCase())) functionWordCount++;
+        if (start < 0) start = segStart + token.index;
+        end = segStart + token.index + token[0].length;
+      }
+      if (words < minWords || functionWordCount < minFunctionWords) return;
+      if (ctx.isQuoted(start)) return;
+      if (rule.skip_tables && ctx.isTable(start)) return;
+      if (rule.skip_headings && ctx.isHeading(start)) return;
+      hits.push({ start, end, message: fmt(rule.message, { count: words }) });
+    };
+
+    // 英語の文が続きうる範囲を、全角文字・表の区切り（|）・改行で区切る。\0はマスク済みのコードとURL。
+    let segStart = -1;
+    let spaces = 0;
+    for (let i = 0; i <= text.length; i++) {
+      const c = i < text.length ? text.charCodeAt(i) : -1;
+      if (c === 0 || c === 0x09 || (c >= 0x20 && c <= 0x7e && c !== 0x7c) || c === 0x2019) {
+        if (segStart < 0) {
+          segStart = i;
+          spaces = 0;
+        }
+        if (c === 0x20 || c === 0x09) spaces++;
+        continue;
+      }
+      // 単語の区切りがmin_words語ぶんに満たない範囲（マスク済みのコードなど）は読まない
+      if (segStart >= 0 && i - segStart >= minLength && spaces >= minWords - 1) inspect(segStart, i);
+      segStart = -1;
+    }
+    if (hits.length > 0 && ctx.japaneseRatio < (rule.min_japanese_ratio ?? 0)) return [];
+    return hits;
+  }
+
   private checkUrlAdjacency(rule: CompiledRule, ctx: Context): Hit[] {
     const hits: Hit[] = [];
     const text = ctx.linkable;
@@ -617,6 +738,7 @@ export class Engine {
       density: (r, c) => this.checkDensity(r, c),
       ending_repetition: (r, c) => this.checkEndingRepetition(r, c),
       connective_run: (r, c) => this.checkConnectiveRun(r, c),
+      english_run: (r, c) => this.checkEnglishRun(r, c),
       url_adjacency: (r, c) => this.checkUrlAdjacency(r, c),
       wikilink: (r, c) => this.checkWikilink(r, c),
       md_link: (r, c) => this.checkMdLink(r, c),

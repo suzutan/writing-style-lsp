@@ -1,6 +1,6 @@
 # writing-style-lsp
 
-日本語 Markdown の文章規律を決定論的に検査する linter と LSP サーバー。AI 生成文書に混入しやすいパターン（記号の残骸、保険表現、テンプレ比喩、語尾の単調さ）、表記規則違反（URL への全角文字密着、省略形の issue 番号）、参照切れ（wikilink、相対リンク、アンカー）を編集時に指摘する。
+日本語 Markdown の文章規律を決定論的に検査する linter と LSP サーバー。AI 生成文書に混入しやすいパターン（記号の残骸、保険表現、テンプレ比喩、語尾の単調さ）、術語の言い直し（訳語の当てはめ、直訳、擬人化）、日本語の文書に混じった英語の文、表記規則違反（URL への全角文字密着、省略形の issue 番号）、参照切れ（wikilink、相対リンク、アンカー）を編集時に指摘する。
 
 ルールは JSON で宣言し、エンジン本体を変更せずに追加・調整できる。TypeScript 実装で、バンドル済みの `dist/` を同梱しているため、実行時依存は Node.js 20+ のみ（`npm install` 不要で動く）。
 
@@ -55,20 +55,66 @@ node dist/server.js
 
 ## ルールセット
 
-`rules/core.json` に 45 ルールを宣言する。このうち6ルールは「日本語技術文書の文章規範」 https://gist.github.com/k16shikano/fd287c3133457c4fd8f5601d34aa817d を機械検出できる条件へ限定して取り込んでいる。
+`rules/core.json` に 54 ルールを宣言する。このうち6ルールは「日本語技術文書の文章規範」 https://gist.github.com/k16shikano/fd287c3133457c4fd8f5601d34aa817d を機械検出できる条件へ限定して取り込んでいる。
 
 | カテゴリ | 内容 | 例 |
 | --- | --- | --- |
 | `ai-slop` | AI 生成文書に混入しやすいパターン（P1 記号の残骸〜P7 移行履歴） | em ダッシュ、同一語尾3連、保険表現、空虚な表現、テンプレ比喩 |
 | `style` | 文体規律 | 冗長接続詞、俗語、翻訳調、並列長文、装飾副詞、絵文字 |
-| `vocab` | 語彙規律 | バージョンや派生を指す「版」接尾辞 |
+| `vocab` | 語彙規律 | バージョンや派生を指す「版」接尾辞、術語の言い直し |
+| `lang` | 言語 | 日本語の文書に混じった英語の文 |
 | `format` | 表記規則 | 省略形 issue 番号、URL 前後の密着 |
 | `obsidian` | Obsidian 運用向け（既定 off） | Markdown リンクではなく素の URL を推奨 |
 | `ref` | 参照検査 | wikilink 切れ、相対リンク切れ、アンカー不一致、絶対 path |
 
 検査対象からコードブロック・インラインコード・frontmatter を除外し、散文ルールでは URL 内も対象外となる。表の行は矢印ルール等の検査から外せる（`skip_tables`）。
 
-ルール定義のチェッカー種別: `regex`（`exceptions` による除外付き）/ `density`（段落内出現数）/ `ending_repetition`（同一語尾の連続）/ `connective_run`（文頭接続詞の連続）/ `url_adjacency` / `wikilink` / `md_link`。
+ルール定義のチェッカー種別: `regex`（`exceptions` による除外付き）/ `density`（段落内出現数）/ `ending_repetition`（同一語尾の連続）/ `connective_run`（文頭接続詞の連続）/ `english_run`（英語の文）/ `url_adjacency` / `wikilink` / `md_link`。
+
+### 術語の言い直し（vocab）
+
+日本語の技術文書で定着した術語を、訳語や日常語で言い直した箇所を検出する。語句と文脈の条件を列挙して判定するため、列挙していない言い直しは検出しない。
+
+| ルール | severity | 検出する書き方 |
+| --- | --- | --- |
+| `vocab.paraphrased-term` | info | 術語へ訳語や日常語を当てる（`道具`、`シェルの命令`、`公式文書`、`設定の写し`、`関数で包む`、`退行`） |
+| `vocab.everyday-verb` | warning | プログラムの動作を日常の動詞で言う（`イベントを上げる`、`ネットワークに出る`） |
+| `vocab.broad-word` | info | 意味の広い語で済ませる（`経路`、`〜する形になる`、`〜な作り`、`入口`） |
+| `vocab.calque-idiom` | warning | 英語の言い回しの直訳（`ループを閉じる`、`真実の源`、`フードの下`） |
+| `vocab.calque-word` | info | 英単語の直訳（期間を指す`窓`、`処理が安い`） |
+| `vocab.anthropomorphism` | info | 擬人化（`画面に届かない`、`サーバーが覚えている`） |
+| `vocab.compound-no` | info | 複合語を「の」で区切る（`テストのプロジェクト`、`通知の機能`） |
+| `vocab.header-heading` | warning | HTTPのheaderを「見出し」と書く（`HTTPの見出し`、`リクエスト見出し`） |
+
+文脈によって正当な用法が残る語（`経路`、`入口`など）はinfoに留め、語句だけで言い直しと判定できるものをwarningにしている。
+
+### 英語の文（english_run）
+
+`lang.english-sentence`は、日本語の文書に混じった英語の文を検出する。全角文字を挟まずに続く英単語を数え、6語以上で機能語（the、of、isなど）を2語以上含む範囲を報告する。
+
+- コード、URL、引用（`「」`、`『』`、ダブルクォート）、角括弧内、引用行（`>`）、HTMLコメントは数えない。エラーメッセージやUIの表示名を原文のまま書くときは、コードスパンか`「」`で囲む
+- camelCaseの識別子、記号や数字を含む語は数えない。固有名詞の列挙は機能語を含まないため検出しない
+- 表はセルごとに数える
+- 文書全体の日本語比率（日本語の文字数と英字数の合計に占める日本語の割合）が`min_japanese_ratio`未満なら、英語の文書とみなして検査しない
+
+| パラメータ | 既定値 | 意味 |
+| --- | --- | --- |
+| `min_words` | 6 | 報告する英単語数の下限 |
+| `min_function_words` | 2 | 含まれるべき機能語数の下限 |
+| `function_words` | 内蔵の一覧 | 機能語の一覧。空配列にすると機能語の条件を外す |
+| `min_japanese_ratio` | 0 | 検査する文書の日本語比率の下限。`rules/core.json`は0.1を指定している |
+
+英語だけの文書も検査する場合は、`min_japanese_ratio`を指定しないルールを重ねる。
+
+```json
+{
+  "id": "org.english-only",
+  "category": "org",
+  "severity": "warning",
+  "type": "english_run",
+  "message": "英語の文（{count}語）。日本語で書く"
+}
+```
 
 ## ルールの拡張（組織・プロジェクト固有ルール）
 

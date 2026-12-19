@@ -11,7 +11,7 @@ user-invocable: true
 
 # writing-style-lsp
 
-日本語 Markdown の文章規律を検査する linter + LSP。ルールは `rules/core.json` に宣言され、AI 生成文書に混入しやすいパターン（P1〜P7）、文体規律、表記規則、参照検査（wikilink・相対リンク・アンカー）を持つ。
+日本語 Markdown の文章規律を検査する linter + LSP。ルールは `rules/core.json` に宣言され、AI 生成文書に混入しやすいパターン（P1〜P7）、文体規律、語彙規律（術語の言い直し）、日本語の文書に混じった英語の文の検出、表記規則、参照検査（wikilink・相対リンク・アンカー）を持つ。
 
 ## CLI
 

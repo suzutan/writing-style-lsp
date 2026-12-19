@@ -15,6 +15,14 @@ Falco の最新版と正式版を比較し、暫定版で検証する。出版�
 
 課題の詳細は https://github.com/suzutan/writing-style-lsp/issues/1 を参照。関連ノートは [[bad]] にまとめた。
 
+窓口の担当者が窓関数の資料を配る。通信経路は冗長化してある。小道具と大道具は数えない。
+
+テストプロジェクトに通知機能を追加する。HTTP ヘッダーに認証情報を付ける。表の見出しは一行目に置く。
+
+ログはネットワークに出力する。利用者が手順を覚えている。通知が担当者に届く。
+
+エラーメッセージは「The process cannot access the file because it is being used by another process」と表示される。対応言語は TypeScript, JavaScript, Python, Go, Rust, Java の六つである。
+
 | 旧 | 新 |
 | --- | --- |
 | a | b |
