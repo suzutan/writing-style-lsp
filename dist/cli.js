@@ -73,6 +73,10 @@ var MDLINK_RE = /!?\[[^\]\n]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
 var HEADING_RE = /^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/gm;
 var SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 var SENTENCE_ENDINGS = /(でしょう|ましょう|ください|でした|ました|ません|ですね|ますね|です|ます|する|される|ている|ていた)$/;
+var HTML_COMMENT_RE = /<!--[\s\S]*?(?:-->|(?![\s\S]))/g;
+var ASCII_QUOTED_RE = /"[^"]*"|\[[^\]]*\]|<!--.*?(?:-->|$)/g;
+var ENGLISH_WORD_RE = /^[A-Za-z]+(?:['\u2019-][A-Za-z]+)*$/;
+var ENGLISH_FUNCTION_WORDS = "a an the is are was were be been to of in on at by for with from and or but not this that these those it its as if when then than so do does did has have had will would can could should must may we you they there which what who how why all any some only also into about after before because while until each your our their".split(" ");
 var LineIndex = class {
   constructor(text) {
     this.text = text;
@@ -268,11 +272,49 @@ var Context = class {
   prose;
   tableLines = /* @__PURE__ */ new Set();
   headingLines = /* @__PURE__ */ new Set();
+  commentSpansCache;
+  japaneseRatioCache;
   isTable(offset) {
     return this.tableLines.has(this.index.lineOf(offset));
   }
   isHeading(offset) {
     return this.headingLines.has(this.index.lineOf(offset));
+  }
+  /**
+   * offsetが引用の内側にあるか。引用行（>）、行内で開いたままの「」『』“”""と角括弧、
+   * HTMLコメントを引用として扱う。
+   */
+  isQuoted(offset) {
+    const prefix = this.prose.slice(this.index.starts[this.index.lineOf(offset)], offset);
+    if (/^[ \t]*>/.test(prefix)) return true;
+    const depth = { "\u300C": 0, "\u300E": 0, "\u201C": 0, "[": 0 };
+    const closers = { "\u300D": "\u300C", "\u300F": "\u300E", "\u201D": "\u201C", "]": "[" };
+    let inAsciiQuote = false;
+    for (const ch of prefix) {
+      if (ch === '"') inAsciiQuote = !inAsciiQuote;
+      else if (ch in depth) depth[ch]++;
+      else if (ch in closers && depth[closers[ch]] > 0) depth[closers[ch]]--;
+    }
+    if (inAsciiQuote || Object.values(depth).some((d) => d > 0)) return true;
+    if (this.commentSpansCache === void 0) {
+      this.commentSpansCache = this.prose.includes("<!--") ? [...finditer(HTML_COMMENT_RE, this.prose)].map((m) => [m.index, m.index + m[0].length]) : [];
+    }
+    return this.commentSpansCache.some(([s, e]) => s <= offset && offset < e);
+  }
+  /** proseの日本語文字数 / (日本語文字数 + ASCII英字数)。どちらも無い文書は1。 */
+  get japaneseRatio() {
+    if (this.japaneseRatioCache === void 0) {
+      let japanese = 0;
+      let latin = 0;
+      for (let i = 0; i < this.prose.length; i++) {
+        const c = this.prose.charCodeAt(i);
+        if (c >= 65 && c <= 90 || c >= 97 && c <= 122) latin++;
+        else if (c >= 12352 && c <= 12543 || c >= 13312 && c <= 19903 || c >= 19968 && c <= 40959)
+          japanese++;
+      }
+      this.japaneseRatioCache = japanese + latin === 0 ? 1 : japanese / (japanese + latin);
+    }
+    return this.japaneseRatioCache;
   }
   /** (開始 offset, 段落テキスト) のリスト。prose ベース。 */
   paragraphs() {
@@ -320,6 +362,10 @@ var Engine = class _Engine {
         compiled._exc = (rule.exceptions ?? []).map((e) => compileRegex(e, "g"));
       } else if (rule.type === "density" && rule.pattern !== void 0) {
         compiled._re = compileRegex(rule.pattern, "g");
+      } else if (rule.type === "english_run") {
+        compiled._functionWords = new Set(
+          (rule.function_words ?? ENGLISH_FUNCTION_WORDS).map((w) => w.toLowerCase())
+        );
       }
       this.rules.push(compiled);
     }
@@ -428,6 +474,58 @@ var Engine = class _Engine {
     flush();
     return hits;
   }
+  /**
+   * 日本語の文書に混じった英語の文を検出する。
+   * 全角文字を挟まずに続く英単語を数え、min_words語以上かつfunction_wordsを
+   * min_function_words語以上含む範囲を報告する。識別子・数値・マスク済みのコードは数えない。
+   * function_wordsが空なら機能語の条件を外す。
+   * 文書全体の日本語比率がmin_japanese_ratio未満なら、英語の文書とみなして検査しない。
+   */
+  checkEnglishRun(rule, ctx) {
+    const hits = [];
+    const minWords = rule.min_words ?? 6;
+    const functionWords = rule._functionWords ?? /* @__PURE__ */ new Set();
+    const minFunctionWords = functionWords.size > 0 ? rule.min_function_words ?? 2 : 0;
+    const minLength = Math.max(1, minWords * 2 - 1);
+    const text = ctx.prose;
+    const inspect = (segStart2, segEnd) => {
+      const seg = text.slice(segStart2, segEnd).replace(ASCII_QUOTED_RE, (q) => "\0".repeat(q.length));
+      let words = 0;
+      let functionWordCount = 0;
+      let start = -1;
+      let end = -1;
+      for (const token of finditer(/\S+/g, seg)) {
+        const core = token[0].replace(/^[("'*_~<{]+/, "").replace(/[)"'*_~>}.,;:!?]+$/, "");
+        if (!ENGLISH_WORD_RE.test(core) || /[a-z][A-Z]/.test(core)) continue;
+        words++;
+        if (functionWords.has(core.toLowerCase())) functionWordCount++;
+        if (start < 0) start = segStart2 + token.index;
+        end = segStart2 + token.index + token[0].length;
+      }
+      if (words < minWords || functionWordCount < minFunctionWords) return;
+      if (ctx.isQuoted(start)) return;
+      if (rule.skip_tables && ctx.isTable(start)) return;
+      if (rule.skip_headings && ctx.isHeading(start)) return;
+      hits.push({ start, end, message: fmt(rule.message, { count: words }) });
+    };
+    let segStart = -1;
+    let spaces = 0;
+    for (let i = 0; i <= text.length; i++) {
+      const c = i < text.length ? text.charCodeAt(i) : -1;
+      if (c === 0 || c === 9 || c >= 32 && c <= 126 && c !== 124 || c === 8217) {
+        if (segStart < 0) {
+          segStart = i;
+          spaces = 0;
+        }
+        if (c === 32 || c === 9) spaces++;
+        continue;
+      }
+      if (segStart >= 0 && i - segStart >= minLength && spaces >= minWords - 1) inspect(segStart, i);
+      segStart = -1;
+    }
+    if (hits.length > 0 && ctx.japaneseRatio < (rule.min_japanese_ratio ?? 0)) return [];
+    return hits;
+  }
   checkUrlAdjacency(rule, ctx) {
     const hits = [];
     const text = ctx.linkable;
@@ -530,6 +628,7 @@ var Engine = class _Engine {
       density: (r, c) => this.checkDensity(r, c),
       ending_repetition: (r, c) => this.checkEndingRepetition(r, c),
       connective_run: (r, c) => this.checkConnectiveRun(r, c),
+      english_run: (r, c) => this.checkEnglishRun(r, c),
       url_adjacency: (r, c) => this.checkUrlAdjacency(r, c),
       wikilink: (r, c) => this.checkWikilink(r, c),
       md_link: (r, c) => this.checkMdLink(r, c)
