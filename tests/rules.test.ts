@@ -47,6 +47,8 @@ const EXPECTED_BAD = new Set([
   "style.decoration-adverb",
   "style.emoji",
   "vocab.version-suffix",
+  "vocab.version-operation",
+  "vocab.version-word",
   "vocab.paraphrased-term",
   "vocab.everyday-verb",
   "vocab.broad-word",
