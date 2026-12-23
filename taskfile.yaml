@@ -40,7 +40,7 @@ tasks:
   dogfood:
     desc: Lint own docs with the built CLI
     cmds:
-      - node dist/cli.js lint README.md SKILL.md --fail-on warning
+      - node dist/cli.js lint README.md SKILL.md skills --fail-on warning
 
   ci:
     desc: Run all checks (lint, typecheck, build, test, dogfood)
