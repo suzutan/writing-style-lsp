@@ -1,0 +1,8 @@
+{
+  "overrides": [
+    {
+      "paths": "^skills/japanese-language-and-terminology/SKILL\\.md$",
+      "disable": ["vocab", "ai-slop.p1.kagikakko-overuse", "ai-slop.p2.ending-repetition"]
+    }
+  ]
+}

@@ -23,7 +23,7 @@ jobs:
       - run: npm run build
       - run: npm test
       - name: dogfood (lint own docs)
-        run: node dist/cli.js lint README.md SKILL.md --fail-on warning
+        run: node dist/cli.js lint README.md SKILL.md skills --fail-on warning
 
   # main の dist/ を src/ のビルド結果へ追従させる。
   # GITHUB_TOKEN による push は新しい workflow run を作らないため、この commit で ci は再実行されない。

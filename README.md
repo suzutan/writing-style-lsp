@@ -13,7 +13,16 @@ claude plugin marketplace add suzutan/writing-style-lsp
 claude plugin install writing-style-lsp@suzutan
 ```
 
-導入後、`.md` ファイルの編集時に LSP diagnostics が返る。更新は `claude plugin marketplace update suzutan` で取り込む。
+導入後、`.md` ファイルの編集時に LSP diagnostics が返る。次の 2 つの skill も使えるようになる。
+
+| skill | 用途 |
+| --- | --- |
+| [`writing-style-lsp`](SKILL.md) | 書いた後の検査。linterの使い方 |
+| [`japanese-language-and-terminology`](skills/japanese-language-and-terminology/SKILL.md) | 書く前に読むガイドライン。応答の言語と術語の選び方 |
+
+`japanese-language-and-terminology`は`SKILL.md`だけで完結するため、他のagentではディレクトリごと`~/.agents/skills/`などのskillディレクトリへコピーして使える。
+
+更新は `claude plugin marketplace update suzutan` で取り込む。
 
 ## CLI
 
@@ -166,7 +175,7 @@ task lint:fix    # Biome 自動修正
 - lefthook: pre-commit で Biome と型検査、pre-push で `task ci`
 - Claude Code hook（`.claude/settings.json`）: Edit / Write のたびに、`.ts` / `.json` は Biome、`.md` は自身の linter で即時検査
 - CI（GitHub Actions）: main への push で `dist/` を再ビルドし、差分があれば bot が main へ commit する。PR で `dist/` を更新する必要はない
-- dogfood: README と SKILL.md を自身の linter で検査する
+- dogfood: README、SKILL.md、`skills/` を自身の linter で検査する。禁止表現を例として載せている skill は `.wslsp.json` で該当ルールを無効化している
 
 ```bash
 npx vitest run   # 既知入力（全ルール発火 / 誤検知ゼロ）、.wslsp.json override、LSP プロトコル一巡
