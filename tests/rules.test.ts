@@ -80,6 +80,23 @@ it("clean.md で誤検知が出ない", () => {
   expect(diags.map((d) => `${d.line}:${d.col} ${d.ruleId} ${d.snippet}`)).toEqual([]);
 });
 
+it.each(["\n", "\r\n"])("改行が %j でも frontmatter を除外し、本文の位置を保つ", (eol) => {
+  const text = ["---", "title: 記事／資料", "---", "入力／出力"].join(eol);
+  expect(engine.lintText(text)).toMatchObject([
+    { ruleId: "ai-slop.p1.fullwidth-slash", start: text.lastIndexOf("／"), line: 4, col: 3 },
+  ]);
+});
+
+it.each(["\n", "\r\n"])("空の frontmatter の後にある水平線まで本文を隠さない（改行 %j）", (eol) => {
+  const text = ["---", "---", "入力／出力", "", "---"].join(eol);
+  expect(engine.lintText(text)).toMatchObject([{ ruleId: "ai-slop.p1.fullwidth-slash", line: 3, col: 3 }]);
+});
+
+it.each(["\n", "\r\n"])("改行が %j でも見出しと空行を挟んだ本文を別の段落として扱う", (eol) => {
+  const text = ["# 見出し", "", "一つ目は赤です。二つ目は青です。三つ目は緑です。"].join(eol);
+  expect(engine.lintText(text).map((d) => d.ruleId)).toContain("ai-slop.p2.ending-repetition");
+});
+
 it("再較正したルールの severity を維持する", () => {
   const diags = engine.lintFile(path.join(FIXTURES, "bad.md"));
   const severities = new Map(diags.map((d) => [d.ruleId, d.severity]));

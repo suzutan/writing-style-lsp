@@ -87,7 +87,7 @@ function fmt(message: string, vars: Record<string, string | number>): string {
 
 const FENCE_RE = /^(```|~~~)[^\n]*\n[\s\S]*?(?:^\1[^\n]*$|(?![\s\S]))/gm;
 const INLINE_CODE_RE = /`[^`\n]+`/g;
-const FRONTMATTER_RE = /^---[ \t]*\n[\s\S]*?\n---[ \t]*(?:\n|(?![\s\S]))/;
+const FRONTMATTER_RE = /^---[ \t]*\r?\n(?:[^\n]*\n)*?---[ \t]*(?:\r?\n|(?![\s\S]))/;
 const URL_MASK_RE = /https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'*+,;=%()]+/g;
 const URL_ADJ_RE = /https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'*+,;=%]+/g;
 const WIKILINK_RE = /!?\[\[([^\]\n]+?)\]\]/g;
@@ -389,7 +389,7 @@ class Context {
   /** (開始 offset, 段落テキスト) のリスト。prose ベース。 */
   paragraphs(): Array<{ start: number; text: string }> {
     const out: Array<{ start: number; text: string }> = [];
-    for (const m of finditer(/(?:[^\n]|\n(?![ \t]*\n))+/g, this.prose)) {
+    for (const m of finditer(/(?:[^\n]|\n(?![ \t]*\r?\n))+/g, this.prose)) {
       if (m[0].replaceAll("\0", "").trim() !== "") {
         out.push({ start: m.index, text: m[0] });
       }
